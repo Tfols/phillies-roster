@@ -63,12 +63,15 @@ Railway exposes two URLs that point to **different database instances**:
 | Use | URL |
 |-----|-----|
 | Web app | `postgres.railway.internal:5432` (auto-set as `DATABASE_URL`) |
-| Local scripts | `postgresql://postgres:tjlGaMTHVDeJJjkyIZPJjfLPneaynSHQ@centerbeam.proxy.rlwy.net:18837/railway` |
+| Local scripts | The Postgres service's **public** URL (`DATABASE_PUBLIC_URL`, host `*.proxy.rlwy.net`) |
 
-**Always use the public URL for local scripts:**
+**Always use the public URL for local scripts.** Copy it from Railway (Postgres service →
+Variables → `DATABASE_PUBLIC_URL`) and set it for the current shell only:
 ```powershell
-$env:DATABASE_URL="postgresql://postgres:tjlGaMTHVDeJJjkyIZPJjfLPneaynSHQ@centerbeam.proxy.rlwy.net:18837/railway"
+$env:DATABASE_URL="<paste DATABASE_PUBLIC_URL from Railway>"
 ```
+**Never write the real connection string into this file or any tracked file.** This repo is
+public. A live password sat here until 2026-10-23 and had to be rotated.
 Do NOT use `maglev.proxy.rlwy.net:44703` — stale/old instance.
 
 ---
