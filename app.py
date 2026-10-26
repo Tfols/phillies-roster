@@ -18,8 +18,13 @@ app.wsgi_app = ProxyFix(app.wsgi_app, x_proto=1, x_host=1)
 
 # ── Configuration ─────────────────────────────────────────────────────────────
 _db_url = os.environ.get('DATABASE_URL', 'postgresql://localhost/phillies')
+# Name the driver explicitly. SQLAlchemy 2.1 made psycopg (v3) the default for a bare
+# postgresql:// URL, but this app ships psycopg2-binary. Without this, a fresh build
+# that pulls SQLAlchemy 2.1 crashes at startup with "No module named 'psycopg'".
 if _db_url.startswith('postgres://'):
-    _db_url = _db_url.replace('postgres://', 'postgresql://', 1)
+    _db_url = _db_url.replace('postgres://', 'postgresql+psycopg2://', 1)
+elif _db_url.startswith('postgresql://'):
+    _db_url = _db_url.replace('postgresql://', 'postgresql+psycopg2://', 1)
 
 app.config['SQLALCHEMY_DATABASE_URI']  = _db_url
 app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
