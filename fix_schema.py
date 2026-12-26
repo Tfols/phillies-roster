@@ -6,30 +6,13 @@ from the production `players` table.  Safe to run multiple times.
 
 Also creates the new `affiliates` and `minor_players` tables if absent.
 
-Run locally with the public DATABASE_URL:
-    $env:DATABASE_URL="postgresql://postgres:<pw>@maglev.proxy.rlwy.net:<port>/railway"
+Run locally with DATABASE_PUBLIC_URL from Railway's Postgres service:
+    $env:DATABASE_URL="<paste DATABASE_PUBLIC_URL>"
     python fix_schema.py
 """
 
-import os
-import sys
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-
-from flask import Flask
+from app import app
 from models import db
-
-# ── App setup ──────────────────────────────────────────────────────────────────
-_db_url = os.environ.get('DATABASE_URL', '')
-if not _db_url:
-    print('ERROR: DATABASE_URL not set.')
-    sys.exit(1)
-if _db_url.startswith('postgres://'):
-    _db_url = _db_url.replace('postgres://', 'postgresql://', 1)
-
-app = Flask(__name__)
-app.config['SQLALCHEMY_DATABASE_URI'] = _db_url
-app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
-db.init_app(app)
 
 # All columns the Player model expects, and their SQL types if missing
 REQUIRED_PLAYER_COLUMNS = [

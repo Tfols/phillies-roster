@@ -37,6 +37,8 @@ body {
   user-select: none;
 }
 img { display: block; }
+/* Without this, any rule that sets `display` silently defeats the hidden attribute */
+[hidden] { display: none !important; }
 button, select, input { font: inherit; }
 /* iOS: prevent auto-zoom on input focus */
 input, select, textarea { font-size: 1rem; }
@@ -75,30 +77,9 @@ input, select, textarea { font-size: 1rem; }
   color: var(--muted);
   margin-bottom: 2rem;
 }
-.login-form label {
-  display: block;
-  text-align: left;
-  font-size: .85rem;
-  font-weight: 600;
-  color: var(--muted);
-  margin-bottom: .4rem;
-  letter-spacing: .05em;
-  text-transform: uppercase;
-}
-.login-form input[type="password"] {
-  width: 100%;
-  padding: .75rem 1rem;
-  border: 2px solid var(--border);
-  border-radius: var(--radius);
-  font-size: 1rem;
-  outline: none;
-  transition: border-color .2s;
-  margin-bottom: 1.25rem;
-}
-.login-form input[type="password"]:focus {
-  border-color: var(--red);
-}
 .btn-login {
+  display: block;
+  text-decoration: none;
   width: 100%;
   padding: .85rem;
   background: var(--red);
@@ -180,9 +161,6 @@ input, select, textarea { font-size: 1rem; }
 .tab-btn:hover  { color: #fff; }
 .tab-btn.active { color: #fff; border-bottom-color: var(--red); }
 
-/* ── Tab panels ─────────────────────────────────────────────────────────── */
-.tab-panel[hidden] { display: none; }
-
 /* ── Stats bar ───────────────────────────────────────────────────────────── */
 .stats-bar {
   background: var(--navy);
@@ -225,7 +203,6 @@ input, select, textarea { font-size: 1rem; }
 .filter-bar input:focus,
 .filter-bar select:focus { border-color: var(--red); }
 .filter-bar .search-wrap { flex: 1 1 160px; min-width: 140px; }
-#searchInput, #minorSearchInput { font-size: 1rem; }
 #posFilter    { flex: 0 1 110px; }
 
 /* ── Search wrap & clear (×) button ────────────────────────────────────────── */
@@ -269,7 +246,7 @@ input[type="search"]::-webkit-search-cancel-button { -webkit-appearance: none; a
   padding: .55rem 1.25rem;
 }
 .global-search-bar .search-wrap { width: 100%; }
-#globalSearch {
+.global-search-bar input {
   padding: .58rem .9rem;
   padding-right: 2.5rem;
   border: 1.5px solid var(--border);
@@ -279,7 +256,7 @@ input[type="search"]::-webkit-search-cancel-button { -webkit-appearance: none; a
   outline: none;
   transition: border-color .2s, box-shadow .2s;
 }
-#globalSearch:focus { border-color: var(--navy); box-shadow: 0 0 0 3px rgba(0,45,114,.1); }
+.global-search-bar input:focus { border-color: var(--navy); box-shadow: 0 0 0 3px rgba(0,45,114,.1); }
 .global-search-bar .search-clear { right: .65rem; }
 
 /* ── Status multi-select dropdown ──────────────────────────────────────────── */

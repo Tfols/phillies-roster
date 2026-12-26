@@ -29,21 +29,8 @@ import sys
 import zipfile
 from collections import defaultdict
 
-from dotenv import load_dotenv
-from flask import Flask
-from models import Player, db
-
-load_dotenv()
-
-# ── Database setup ─────────────────────────────────────────────────────────────
-_db_url = os.environ.get('DATABASE_URL', 'postgresql://localhost/phillies')
-if _db_url.startswith('postgres://'):
-    _db_url = _db_url.replace('postgres://', 'postgresql://', 1)
-
-app = Flask(__name__)
-app.config['SQLALCHEMY_DATABASE_URI'] = _db_url
-app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
-db.init_app(app)
+from app import app
+from models import Player, db, format_years
 
 # Position field → abbreviation
 POSITION_MAP = {
@@ -61,71 +48,38 @@ def primary_position(pos_games: dict) -> str:
 
 
 # ── CSV loading ────────────────────────────────────────────────────────────────
-def _open_csv(source, filename: str):
-    """
-    Given either a directory path or an open ZipFile, find and return
-    a DictReader for the named CSV.  Searches recursively for the file.
-    """
-    if isinstance(source, zipfile.ZipFile):
-        matches = [n for n in source.namelist()
-                   if n.endswith(f'/{filename}') or n == filename]
-        if not matches:
-            raise FileNotFoundError(f'{filename} not found in ZIP')
-        with source.open(matches[0]) as f:
-            content = io.TextIOWrapper(f, encoding='utf-8').read()
-        return csv.DictReader(io.StringIO(content))
+def read_csv(path: str, filename: str) -> list[dict]:
+    """Read the named CSV from anywhere inside a ZIP file or folder."""
+    if path.lower().endswith('.zip'):
+        with zipfile.ZipFile(path) as z:
+            for name in z.namelist():
+                if name.split('/')[-1] == filename:
+                    with z.open(name) as f:
+                        return list(csv.DictReader(io.TextIOWrapper(f, encoding='utf-8')))
     else:
-        # Directory — walk to find the file
-        for root, _, files in os.walk(source):
+        for root, _, files in os.walk(path):
             if filename in files:
-                f = open(os.path.join(root, filename), encoding='utf-8')
-                return csv.DictReader(f)
-        raise FileNotFoundError(f'{filename} not found under {source}')
+                with open(os.path.join(root, filename), encoding='utf-8', newline='') as f:
+                    return list(csv.DictReader(f))
+    raise FileNotFoundError(f'{filename} not found in {path}')
 
 
 def load_chadwick(path: str):
-    """Load People.csv and Appearances.csv from ZIP or folder."""
-    if path.lower().endswith('.zip'):
-        print(f'  Reading ZIP: {path}')
-        with zipfile.ZipFile(path) as z:
-            people_reader = _open_csv(z, 'People.csv')
-            people = {row['playerID']: row for row in people_reader}
-            print(f'  Loaded {len(people):,} people')
+    """Load People.csv and the Phillies rows of Appearances.csv."""
+    print(f'  Reading {path}')
+    people = {row['playerID']: row for row in read_csv(path, 'People.csv')}
+    print(f'  Loaded {len(people):,} people')
 
-            phi = defaultdict(lambda: {'years': [], 'pos': defaultdict(int)})
-            app_reader = _open_csv(z, 'Appearances.csv')
-            count = 0
-            for row in app_reader:
-                if row['teamID'] == 'PHI':
-                    pid = row['playerID']
-                    phi[pid]['years'].append(int(row['yearID']))
-                    for col in POSITION_MAP:
-                        try:
-                            phi[pid]['pos'][col] += int(row.get(col) or 0)
-                        except ValueError:
-                            pass
-                    count += 1
-    else:
-        print(f'  Reading folder: {path}')
-        people = {row['playerID']: row
-                  for row in _open_csv(path, 'People.csv')}
-        print(f'  Loaded {len(people):,} people')
+    phi = defaultdict(lambda: {'years': [], 'pos': defaultdict(int)})
+    for row in read_csv(path, 'Appearances.csv'):
+        if row['teamID'] != 'PHI':
+            continue
+        player = phi[row['playerID']]
+        player['years'].append(int(row['yearID']))
+        for col in POSITION_MAP:
+            player['pos'][col] += int(row.get(col) or 0)
 
-        phi = defaultdict(lambda: {'years': [], 'pos': defaultdict(int)})
-        count = 0
-        for row in _open_csv(path, 'Appearances.csv'):
-            if row['teamID'] == 'PHI':
-                pid = row['playerID']
-                phi[pid]['years'].append(int(row['yearID']))
-                for col in POSITION_MAP:
-                    try:
-                        phi[pid]['pos'][col] += int(row.get(col) or 0)
-                    except ValueError:
-                        pass
-                count += 1
-
-    print(f'  {len(phi):,} unique Phillies in Chadwick '
-          f'({count:,} appearance rows)')
+    print(f'  {len(phi):,} unique Phillies in Chadwick')
     return people, phi
 
 
@@ -171,11 +125,8 @@ def supplement(databank_path: str):
                 skipped += 1
                 continue
 
-            years      = sorted(set(data['years']))
-            year_start = years[0]
-            year_end   = years[-1]
-            years_str  = (str(year_start) if year_start == year_end
-                          else f'{year_start}–{year_end}')
+            year_start = min(data['years'])
+            year_end   = max(data['years'])
 
             new_records.append(Player(
                 player_id=lahman_id,
@@ -183,17 +134,14 @@ def supplement(databank_path: str):
                 position=primary_position(dict(data['pos'])),
                 year_start=year_start,
                 year_end=year_end,
-                years_active=years_str,
-                mlb_id=None,
-                photo_url=None,
-                collection_status="Don't Have",
+                years_active=format_years(year_start, year_end),
             ))
 
         print(f'  {skipped:,} already in database — skipped.')
         print(f'  {len(new_records):,} new players to add.')
 
         if new_records:
-            db.session.bulk_save_objects(new_records)
+            db.session.add_all(new_records)
             db.session.commit()
             print(f'\n✓ Added {len(new_records):,} historical Phillies players.')
         else:

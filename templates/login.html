@@ -10,9 +10,9 @@
 
     <a class="btn-login" href="{{ url_for('auth_google') }}">Sign In with Google</a>
 
-    {% if error %}
-      <div class="login-error">{{ error }}</div>
-    {% endif %}
+    {% for message in get_flashed_messages() %}
+      <div class="login-error">{{ message }}</div>
+    {% endfor %}
   </div>
 </div>
 {% endblock %}

@@ -1,5 +1,6 @@
 """
-One-time data import script.
+MLB player import. Safe to re-run: players are updated in place, never deleted, so
+collection statuses, birth dates, and Chadwick-supplement players are preserved.
 
 Source: MLB Stats API — fetches every Phillies roster season by season (1883–present).
 No external file downloads required.
@@ -11,25 +12,13 @@ Run locally:
 Set DATABASE_URL in your environment before running.
 """
 
-import os
 import time
+from datetime import date
 
 import requests
-from dotenv import load_dotenv
-from flask import Flask
-from models import Player, db
 
-load_dotenv()
-
-# ── Database setup ─────────────────────────────────────────────────────────────
-_db_url = os.environ.get('DATABASE_URL', 'postgresql://localhost/phillies')
-if _db_url.startswith('postgres://'):
-    _db_url = _db_url.replace('postgres://', 'postgresql://', 1)
-
-app = Flask(__name__)
-app.config['SQLALCHEMY_DATABASE_URI'] = _db_url
-app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
-db.init_app(app)
+from app import app
+from models import Player, db, format_years
 
 # ── Constants ──────────────────────────────────────────────────────────────────
 MLB_ROSTER_URL = (
@@ -43,7 +32,7 @@ MLB_PHOTO_URL = (
 )
 
 FIRST_YEAR   = 1883
-CURRENT_YEAR = 2025
+CURRENT_YEAR = date.today().year
 
 
 # ── Fetch all Phillies by season ───────────────────────────────────────────────
@@ -55,6 +44,7 @@ def fetch_all_phillies() -> dict[int, dict]:
     """
     players: dict[int, dict] = {}
     seasons_with_data = 0
+    failed_years = []
 
     total = CURRENT_YEAR - FIRST_YEAR + 1
     print(f'  Querying {total} seasons ({FIRST_YEAR}–{CURRENT_YEAR})…')
@@ -71,9 +61,7 @@ def fetch_all_phillies() -> dict[int, dict]:
                 timeout=15,
                 headers={'User-Agent': 'phillies-roster-import/1.0'},
             )
-            if r.status_code != 200:
-                continue
-
+            r.raise_for_status()
             roster = r.json().get('roster', [])
             if not roster:
                 continue
@@ -93,9 +81,8 @@ def fetch_all_phillies() -> dict[int, dict]:
                     }
                 players[pid]['years'].append(year)
 
-        except requests.exceptions.Timeout:
-            pass  # Skip year silently on timeout
-        except Exception as e:
+        except requests.RequestException as e:
+            failed_years.append(year)
             print(f'\n    Warning {year}: {e}')
 
         # Be a polite API client — tiny pause every 20 requests
@@ -105,6 +92,8 @@ def fetch_all_phillies() -> dict[int, dict]:
     print()  # newline after progress
     print(f'  Got data for {seasons_with_data} seasons, '
           f'{len(players):,} unique players found.')
+    if failed_years:
+        print(f'  WARNING: could not fetch {failed_years}. Re-run to pick them up.')
     return players
 
 
@@ -113,45 +102,45 @@ def import_all():
     with app.app_context():
         db.create_all()
 
-        existing = Player.query.count()
-        if existing > 0:
-            print(f'\nDatabase already contains {existing:,} players.')
-            ans = input('Re-import and overwrite? (y/N): ').strip().lower()
-            if ans != 'y':
-                print('Aborted.')
-                return
-            Player.query.delete()
-            db.session.commit()
-            print('Cleared existing data.')
-
         print('\n[1/2] Fetching all Phillies players from MLB Stats API…')
-        all_players = fetch_all_phillies()
+        fetched = fetch_all_phillies()
 
-        print('\n[2/2] Building database records…')
-        records = []
-        for data in all_players.values():
-            years      = sorted(set(data['years']))
-            year_start = years[0]
-            year_end   = years[-1]
-            years_str  = (str(year_start) if year_start == year_end
-                          else f'{year_start}–{year_end}')
+        print('\n[2/2] Updating database…')
+        by_mlb_id, by_name = {}, {}
+        for p in Player.query:
+            if p.mlb_id:
+                by_mlb_id[p.mlb_id] = p
+            else:
+                by_name[p.full_name.lower()] = p   # Chadwick-supplement players
 
-            records.append(Player(
-                player_id=f'mlb{data["mlb_id"]}',
-                full_name=data['full_name'],
-                position=data['position'],
-                year_start=year_start,
-                year_end=year_end,
-                years_active=years_str,
-                mlb_id=data['mlb_id'],
-                photo_url=MLB_PHOTO_URL.format(mlbam_id=data['mlb_id']),
-                collection_status="Don't Have",
-            ))
+        inserted = 0
+        for mlb_id, data in fetched.items():
+            first, last = min(data['years']), max(data['years'])
 
-        db.session.bulk_save_objects(records)
+            player = by_mlb_id.get(mlb_id)
+            if not player:
+                # The API may now know a player we only had from Chadwick. Require
+                # overlapping years so two men with the same name aren't merged.
+                match = by_name.get(data['full_name'].lower())
+                if match and match.year_start <= last and match.year_end >= first:
+                    player = match
+            if not player:
+                player = Player(player_id=f'mlb{mlb_id}', year_start=first, year_end=last)
+                db.session.add(player)
+                inserted += 1
+
+            player.mlb_id     = mlb_id
+            player.full_name  = data['full_name']
+            player.position   = data['position']
+            player.photo_url  = MLB_PHOTO_URL.format(mlbam_id=mlb_id)
+            # Only ever widen the range: a season that failed to download must not
+            # shorten a career we already have on record.
+            player.year_start = min(player.year_start or first, first)
+            player.year_end   = max(player.year_end or last, last)
+            player.years_active = format_years(player.year_start, player.year_end)
+
         db.session.commit()
-        print(f'\n✓ Imported {len(records):,} Philadelphia Phillies players.')
-        print('  Import complete!\n')
+        print(f'\n✓ {inserted:,} players added, {len(fetched) - inserted:,} updated.')
 
 
 if __name__ == '__main__':

@@ -10,17 +10,13 @@ Usage:
 Estimated time: ~15-20 min for 2,209 players (0.5s/call)
 """
 
-import sys
-import os
 import time
-
-import requests
 from datetime import date
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import requests
 
-from app import app, db
-from models import Player
+from app import app
+from models import Player, db
 
 MLB_API = 'https://statsapi.mlb.com/api/v1'
 DELAY   = 0.3   # seconds between requests — stay well clear of rate limits

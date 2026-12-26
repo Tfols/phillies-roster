@@ -13,16 +13,15 @@ Usage:
   python import_affiliates.py --force  # always re-seed
 """
 
-import re
-import sys
-import os
 import argparse
+import re
+from datetime import date
 
 import requests
 from bs4 import BeautifulSoup
 
 WIKI_URL = 'https://en.wikipedia.org/wiki/List_of_Philadelphia_Phillies_minor_league_affiliates'
-CURRENT_YEAR = 2025
+CURRENT_YEAR = date.today().year
 
 LEVEL_MAP = {
     'triple-a': 'Triple-A',
@@ -63,6 +62,8 @@ def scrape_affiliates():
                         headers={'User-Agent': 'PhilliesRosterApp/1.0'})
     resp.raise_for_status()
     soup = BeautifulSoup(resp.text, 'lxml')
+    for footnote in soup.find_all('sup'):   # e.g. "[citation needed]"
+        footnote.decompose()
 
     tables = soup.find_all('table', class_='wikitable')
     if not tables:
@@ -77,6 +78,7 @@ def scrape_affiliates():
     current_table = tables[0]
     tbody = current_table.find('tbody') or current_table
     current_level = None
+    level_rows_left = 0   # rows still covered by the current Class cell's rowspan
 
     for row in tbody.find_all('tr'):
         cells = row.find_all(['td', 'th'])
@@ -86,26 +88,26 @@ def scrape_affiliates():
         if all(c.name == 'th' for c in cells):
             continue
 
-        # Level cell: present when not rowspan-continued
-        cell0_text = cells[0].get_text(strip=True)
-        if cell0_text and cell0_text not in ('Class', 'Level', ''):
-            current_level = normalize_level(cell0_text)
-            data_cells = cells[1:]   # remaining: Team, League, Location, Ballpark, Year
+        # A rowspanned Class cell is absent from the rows it continues into, so
+        # those rows start directly with the team name.
+        if level_rows_left == 0:
+            current_level   = normalize_level(cells[0].get_text(strip=True))
+            level_rows_left = int(cells[0].get('rowspan', 1))
+            data_cells = cells[1:]   # Team, League, Location, Ballpark, Year
         else:
-            data_cells = cells       # level was rowspanned — remaining cells shift left
+            data_cells = cells
+        level_rows_left -= 1
 
         if len(data_cells) < 4:
             continue
 
         team_name = data_cells[0].get_text(strip=True)
-        league    = data_cells[1].get_text(strip=True) if len(data_cells) > 1 else ''
-        location  = data_cells[2].get_text(strip=True) if len(data_cells) > 2 else ''
+        league    = data_cells[1].get_text(strip=True)
+        location  = data_cells[2].get_text(strip=True)
         aff_text  = data_cells[-1].get_text(strip=True)   # last cell = affiliated year
 
-        try:
-            year_start = int(re.search(r'\d{4}', aff_text).group())
-        except Exception:
-            year_start = CURRENT_YEAR
+        year_match = re.search(r'\d{4}', aff_text)
+        year_start = int(year_match.group()) if year_match else CURRENT_YEAR
 
         if team_name and current_level:
             affiliates.append({
@@ -134,12 +136,12 @@ def scrape_affiliates():
         # Extract level headers from first row
         header_row = all_rows[0]
         raw_headers = [th.get_text(strip=True) for th in header_row.find_all(['th', 'td'])]
-        if not raw_headers or not re.search(r'season', raw_headers[0], re.I):
+        if not raw_headers or not re.search(r'season', raw_headers[0], re.IGNORECASE):
             continue
 
         level_cols = []
         for h in raw_headers[1:]:
-            if re.search(r'^ref', h, re.I):
+            if re.search(r'^ref', h, re.IGNORECASE):
                 break
             level_cols.append(normalize_level(h))
 
@@ -148,10 +150,10 @@ def scrape_affiliates():
             if not cells:
                 continue
             season_text = cells[0].get_text(strip=True)
-            try:
-                season = int(re.search(r'\d{4}', season_text).group())
-            except Exception:
+            season_match = re.search(r'\d{4}', season_text)
+            if not season_match:
                 continue
+            season = int(season_match.group())
 
             for col_idx, level in enumerate(level_cols):
                 cell_idx = col_idx + 1
@@ -162,7 +164,7 @@ def scrape_affiliates():
                 raw_text = cell.get_text(separator='|||', strip=True)
                 teams_in_cell = [
                     t.strip() for t in raw_text.split('|||')
-                    if t.strip() and t.strip() not in ('—', '–', '-', '')
+                    if t.strip() and t.strip() not in ('—', '–', '-', '/')
                 ]
                 for team_name in teams_in_cell:
                     if team_name in current_names:
@@ -172,8 +174,6 @@ def scrape_affiliates():
 
     # Convert team_years to affiliate records
     for (team_name, level), years in team_years.items():
-        if not years:
-            continue
         affiliates.append({
             'team_name':  team_name,
             'level':      level,
@@ -189,33 +189,32 @@ def scrape_affiliates():
 
 def seed_to_db(force=False):
     """Seed affiliates table. Skips if already populated (unless force=True)."""
-    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    from app import app, db
-    from models import Affiliate
+    from app import app
+    from models import Affiliate, MinorPlayer, db
 
     with app.app_context():
         existing = Affiliate.query.count()
         if existing > 0 and not force:
-            print(f'Affiliates table already has {existing} records. Use --force to re-seed.')
+            print(f'Affiliates already seeded ({existing} records). Use --force to re-seed.')
             return
 
-        if force and existing > 0:
-            print(f'Force mode: deleting {existing} existing affiliates...')
-            Affiliate.query.delete()
-            db.session.commit()
-
+        # Scrape before deleting, so a failed fetch leaves the old data in place.
         records = scrape_affiliates()
-        for aff in records:
-            db.session.add(Affiliate(
-                team_name=aff['team_name'],
-                level=aff['level'],
-                league=aff.get('league'),
-                location=aff.get('location'),
-                year_start=aff['year_start'],
-                year_end=aff.get('year_end'),
-            ))
+        if not records:
+            raise RuntimeError('No affiliates scraped; existing data left unchanged.')
+
+        # minor_players has a foreign key to affiliates: detach, replace, re-link.
+        MinorPlayer.query.update({'affiliate_id': None})
+        Affiliate.query.delete()
+        new = [Affiliate(**record) for record in records]
+        db.session.add_all(new)
+        db.session.flush()
+        for aff in new:
+            MinorPlayer.query.filter_by(
+                affiliate_name=aff.team_name, level=aff.level,
+            ).update({'affiliate_id': aff.id})
         db.session.commit()
-        print(f'Inserted {len(records)} affiliates into DB.')
+        print(f'Seeded {len(new)} affiliates.')
 
 
 if __name__ == '__main__':

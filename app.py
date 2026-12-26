@@ -1,12 +1,25 @@
 import os
+import secrets
 from datetime import timedelta
 from functools import wraps
 
 from authlib.integrations.flask_client import OAuth
-from flask import (Flask, jsonify, redirect, render_template,
-                   request, session, url_for)
+from dotenv import load_dotenv
+from flask import (
+    Flask,
+    flash,
+    jsonify,
+    redirect,
+    render_template,
+    request,
+    session,
+    url_for,
+)
 from werkzeug.middleware.proxy_fix import ProxyFix
-from models import Player, MinorPlayer, db, VALID_STATUSES
+
+from models import VALID_STATUSES, MinorPlayer, Player, db
+
+load_dotenv()   # local development only; real environment variables take precedence
 
 app = Flask(__name__)
 
@@ -28,7 +41,12 @@ elif _db_url.startswith('postgresql://'):
 
 app.config['SQLALCHEMY_DATABASE_URI']  = _db_url
 app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
-app.secret_key = os.environ.get('SECRET_KEY', 'dev-secret-change-me')
+# This repo is public, so a hardcoded fallback key would let anyone forge a login.
+# A random one is safe, but sessions end on restart and aren't shared between workers.
+app.secret_key = os.environ.get('SECRET_KEY')
+if not app.secret_key:
+    app.logger.warning('SECRET_KEY is not set; using a temporary random key.')
+    app.secret_key = secrets.token_hex(32)
 app.permanent_session_lifetime = timedelta(days=30)
 
 # Comma-separated list of Google emails allowed to sign in
@@ -80,7 +98,11 @@ def set_cache_headers(response):
 def login_required(f):
     @wraps(f)
     def decorated(*args, **kwargs):
-        if not session.get('user_email'):
+        # Checked on every request so removing an email from ALLOWED_EMAILS
+        # also locks out sessions that are already signed in.
+        if session.get('user_email') not in ALLOWED_EMAILS:
+            if request.path.startswith('/api/'):
+                return jsonify({'error': 'Not signed in'}), 401
             return redirect(url_for('login'))
         return f(*args, **kwargs)
     return decorated
@@ -88,8 +110,7 @@ def login_required(f):
 
 @app.route('/login')
 def login():
-    error = request.args.get('error')
-    return render_template('login.html', error=error)
+    return render_template('login.html')
 
 
 @app.route('/auth/google')
@@ -102,19 +123,20 @@ def auth_google():
 def auth_callback():
     try:
         token = oauth.google.authorize_access_token()
-    except Exception as e:
-        return redirect(url_for('login', error=f'Sign-in failed: {e}'))
+    except Exception:
+        app.logger.exception('Google sign-in failed')
+        flash('Sign-in failed. Please try again.')
+        return redirect(url_for('login'))
 
     userinfo = token.get('userinfo') or {}
     email = (userinfo.get('email') or '').lower()
 
     if not email or email not in ALLOWED_EMAILS:
-        return redirect(url_for('login',
-                                error='This Google account is not authorized.'))
+        flash('This Google account is not authorized.')
+        return redirect(url_for('login'))
 
     session.permanent = True
     session['user_email'] = email
-    session['user_name']  = userinfo.get('name', '')
     return redirect(url_for('index'))
 
 
@@ -131,7 +153,18 @@ def index():
     return render_template('roster.html')
 
 
-# ── MLB API ───────────────────────────────────────────────────────────────────
+# ── API ───────────────────────────────────────────────────────────────────────
+def save_status(model, player_id):
+    player = db.get_or_404(model, player_id)
+    data   = request.get_json(silent=True)
+    status = data.get('status') if isinstance(data, dict) else None
+    if status not in VALID_STATUSES:
+        return jsonify({'error': 'Invalid status'}), 400
+    player.collection_status = status
+    db.session.commit()
+    return jsonify(player.to_dict())
+
+
 @app.route('/api/players')
 @login_required
 def get_players():
@@ -142,17 +175,9 @@ def get_players():
 @app.route('/api/players/<int:player_id>/status', methods=['PATCH'])
 @login_required
 def update_status(player_id):
-    player = Player.query.get_or_404(player_id)
-    data   = request.get_json(silent=True) or {}
-    status = data.get('status', '')
-    if status not in VALID_STATUSES:
-        return jsonify({'error': 'Invalid status'}), 400
-    player.collection_status = status
-    db.session.commit()
-    return jsonify(player.to_dict())
+    return save_status(Player, player_id)
 
 
-# ── Minor League API ──────────────────────────────────────────────────────────
 @app.route('/api/minors')
 @login_required
 def get_minors():
@@ -166,14 +191,7 @@ def get_minors():
 @app.route('/api/minors/<int:player_id>/status', methods=['PATCH'])
 @login_required
 def update_minor_status(player_id):
-    player = MinorPlayer.query.get_or_404(player_id)
-    data   = request.get_json(silent=True) or {}
-    status = data.get('status', '')
-    if status not in VALID_STATUSES:
-        return jsonify({'error': 'Invalid status'}), 400
-    player.collection_status = status
-    db.session.commit()
-    return jsonify(player.to_dict())
+    return save_status(MinorPlayer, player_id)
 
 
 # ── Bootstrap: create any missing tables on first request ─────────────────────
@@ -203,5 +221,5 @@ def _init_db():
 
 
 if __name__ == '__main__':
-    port = int(os.environ.get('PORT', 5000))
+    port = int(os.environ.get('PORT', '5000'))
     app.run(host='0.0.0.0', port=port, debug=False)

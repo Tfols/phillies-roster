@@ -40,8 +40,9 @@ SPORT_LEVEL = {
 def _get(url, timeout=20):
     try:
         r = requests.get(url, timeout=timeout)
-        return r.json() if r.status_code == 200 else {}
-    except Exception as e:
+        r.raise_for_status()
+        return r.json()
+    except requests.RequestException as e:
         print(f'    API error: {e}')
         return {}
 
@@ -50,8 +51,8 @@ def _parse_date(s):
     if not s:
         return None
     try:
-        return date.fromisoformat(str(s)[:10])
-    except Exception:
+        return date.fromisoformat(s[:10])
+    except ValueError:
         return None
 
 
@@ -65,7 +66,7 @@ def _photo_url(mlb_id):
 
 
 def import_minors(app, db, Affiliate, MinorPlayer, Player,
-                  start_year=2005, end_year=2025):
+                  start_year, end_year):
     """
     Import Phillies minor league players from the MLB Stats API.
 
@@ -73,9 +74,9 @@ def import_minors(app, db, Affiliate, MinorPlayer, Player,
         app, db         — Flask app + SQLAlchemy instance
         Affiliate       — Affiliate model class
         MinorPlayer     — MinorPlayer model class
-        Player          — MLB Player model class (used for dedup after import)
-        start_year      — first season to import (default 2005)
-        end_year        — last season to import (default 2025)
+        Player          — MLB Player model class (unused here; part of the importer contract)
+        start_year      — first season to import
+        end_year        — last season to import
 
     Returns:
         (inserted, updated, skipped) tuple

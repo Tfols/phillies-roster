@@ -4,11 +4,11 @@ Run once before pushing to GitHub:  python generate_icons.py
 Requires: Pillow  (pip install Pillow)
 """
 import os
+
 from PIL import Image, ImageDraw, ImageFont
 
-PHILLIES_RED  = '#E81828'
-PHILLIES_NAVY = '#002D72'
-WHITE         = '#FFFFFF'
+PHILLIES_RED = '#E81828'
+WHITE        = '#FFFFFF'
 
 FONT_CANDIDATES = [
     # Linux / WSL
@@ -27,7 +27,7 @@ def load_font(size: int) -> ImageFont.ImageFont:
     for path in FONT_CANDIDATES:
         try:
             return ImageFont.truetype(path, size)
-        except (IOError, OSError):
+        except OSError:
             pass
     return ImageFont.load_default()
 

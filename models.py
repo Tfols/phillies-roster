@@ -1,9 +1,17 @@
-from flask_sqlalchemy import SQLAlchemy
 from datetime import datetime
+
+from flask_sqlalchemy import SQLAlchemy
 
 db = SQLAlchemy()
 
 VALID_STATUSES = ('Have', 'Have Signed', "Don't Have", 'No Auto Available', 'In Person')
+DEFAULT_STATUS = "Don't Have"
+
+
+def format_years(start, end):
+    if start and end and start != end:
+        return f'{start}\u2013{end}'
+    return str(start or '')
 
 
 class Player(db.Model):
@@ -20,7 +28,7 @@ class Player(db.Model):
     mlb_id         = db.Column(db.Integer)       # MLBAM ID for photo URLs
     birth_date     = db.Column(db.Date, nullable=True)   # for deduplication
     photo_url      = db.Column(db.String(300))
-    collection_status = db.Column(db.String(20), nullable=False, default="Don't Have")
+    collection_status = db.Column(db.String(20), nullable=False, default=DEFAULT_STATUS)
     created_at     = db.Column(db.DateTime, default=datetime.utcnow)
     updated_at     = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
@@ -52,18 +60,6 @@ class Affiliate(db.Model):
     year_start    = db.Column(db.Integer, nullable=False)
     year_end      = db.Column(db.Integer, nullable=True)   # None = current
 
-    def to_dict(self):
-        return {
-            'id':           self.id,
-            'mlb_team_id':  self.mlb_team_id,
-            'team_name':    self.team_name,
-            'level':        self.level,
-            'league':       self.league or '',
-            'location':     self.location or '',
-            'year_start':   self.year_start,
-            'year_end':     self.year_end,
-        }
-
 
 class MinorPlayer(db.Model):
     """
@@ -86,17 +82,13 @@ class MinorPlayer(db.Model):
     affiliate_name   = db.Column(db.String(100), nullable=True)   # denormalised for speed
     level            = db.Column(db.String(30), nullable=True)
     photo_url        = db.Column(db.String(300), nullable=True)
-    collection_status = db.Column(db.String(20), nullable=False, default="Don't Have")
+    collection_status = db.Column(db.String(20), nullable=False, default=DEFAULT_STATUS)
     data_source      = db.Column(db.String(50), nullable=False, default='mlbstats_api')
     is_mlb_duplicate = db.Column(db.Boolean, nullable=False, default=False)
     created_at       = db.Column(db.DateTime, default=datetime.utcnow)
     updated_at       = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
     def to_dict(self):
-        if self.year_start and self.year_end and self.year_start != self.year_end:
-            years_active = f"{self.year_start}\u2013{self.year_end}"
-        else:
-            years_active = str(self.year_start or '')
         return {
             'id':               self.id,
             'mlb_id':           self.mlb_id,
@@ -105,7 +97,7 @@ class MinorPlayer(db.Model):
             'birth_date':       self.birth_date.isoformat() if self.birth_date else None,
             'year_start':       self.year_start,
             'year_end':         self.year_end,
-            'years_active':     years_active,
+            'years_active':     format_years(self.year_start, self.year_end),
             'affiliate_name':   self.affiliate_name or '',
             'level':            self.level or '',
             'photo_url':        self.photo_url or '',

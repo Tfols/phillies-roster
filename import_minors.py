@@ -11,20 +11,20 @@ Usage:
   railway run python import_minors.py                   # full 2005–present import
   railway run python import_minors.py --year 2025       # single year
   railway run python import_minors.py --force           # re-import even if data exists
+  railway run python import_minors.py --reset           # rebuild rows you haven't marked
   railway run python import_minors.py --dedup-only      # skip import, just re-run dedup
 """
 
-import sys
-import os
 import argparse
+from datetime import date
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-
-from app import app, db
-from models import Player, Affiliate, MinorPlayer
+from app import app
+from import_affiliates import seed_to_db
+from importers.mlbstats_minor import import_minors
+from models import DEFAULT_STATUS, Affiliate, MinorPlayer, Player, db
 
 START_YEAR   = 2005
-CURRENT_YEAR = 2025
+CURRENT_YEAR = date.today().year
 
 
 # ── Deduplication ─────────────────────────────────────────────────────────────
@@ -59,8 +59,8 @@ def run_dedup():
         if mlb_player:
             mp.is_mlb_duplicate = True
             marked += 1
-            if (mlb_player.collection_status == "Don't Have"
-                    and mp.collection_status != "Don't Have"):
+            if (mlb_player.collection_status == DEFAULT_STATUS
+                    and mp.collection_status != DEFAULT_STATUS):
                 mlb_player.collection_status = mp.collection_status
                 carried += 1
 
@@ -69,19 +69,40 @@ def run_dedup():
           f'{carried} statuses carried over to MLB records.')
 
 
+def reset_minors():
+    """
+    Delete rows the import can recreate, keeping every player with a marked status.
+    Kept players are updated in place by the import that follows.
+    """
+    removed = MinorPlayer.query.filter_by(collection_status=DEFAULT_STATUS).delete()
+    kept    = MinorPlayer.query.count()
+
+    # Affiliates created by the importer rather than Wikipedia, unless a kept player
+    # still references them (foreign key).
+    in_use = db.select(MinorPlayer.affiliate_id).where(MinorPlayer.affiliate_id.isnot(None))
+    bad_affs = Affiliate.query.filter(
+        Affiliate.location.is_(None),
+        Affiliate.mlb_team_id.isnot(None),
+        Affiliate.id.not_in(in_use),
+    ).delete()
+    db.session.commit()
+    print(f'Reset: removed {removed} unmarked players and {bad_affs} non-Wikipedia '
+          f'affiliates; kept {kept} players with a collection status.')
+
+
 # ── Main ──────────────────────────────────────────────────────────────────────
 
 def main():
     parser = argparse.ArgumentParser(description='Import Phillies minor league players')
     parser.add_argument('--year',       type=int,  help='Import only this year')
     parser.add_argument('--start-year', type=int,  help='Start year (default 2005)')
-    parser.add_argument('--end-year',   type=int,  help='End year (default 2025)')
+    parser.add_argument('--end-year',   type=int,  help='End year (default: this year)')
     parser.add_argument('--force',      action='store_true',
                         help='Re-import even if minor_players table already has data')
     parser.add_argument('--dedup-only', action='store_true',
                         help='Skip import, run dedup only')
     parser.add_argument('--reset',      action='store_true',
-                        help='Wipe minor_players and bad affiliates, then re-import')
+                        help='Rebuild minor_players, keeping any player with a marked status')
     args = parser.parse_args()
 
     start = args.year or args.start_year or START_YEAR
@@ -91,47 +112,17 @@ def main():
         db.create_all()
 
         # ── Step 1: Affiliates ───────────────────────────────────────────────
-        aff_count = Affiliate.query.count()
-        if aff_count == 0:
-            print('Seeding affiliates from Wikipedia...')
-            try:
-                from import_affiliates import scrape_affiliates
-                records = scrape_affiliates()
-                for aff in records:
-                    db.session.add(Affiliate(
-                        team_name  = aff['team_name'],
-                        level      = aff['level'],
-                        league     = aff.get('league'),
-                        location   = aff.get('location'),
-                        year_start = aff['year_start'],
-                        year_end   = aff.get('year_end'),
-                    ))
-                db.session.commit()
-                print(f'Seeded {len(records)} affiliates.')
-            except Exception as e:
-                print(f'WARNING: Affiliate seed failed: {e}')
-        else:
-            print(f'Affiliates already seeded ({aff_count} records).')
+        try:
+            seed_to_db()
+        except Exception as e:
+            print(f'WARNING: Affiliate seed failed: {e}')
 
         if args.dedup_only:
             run_dedup()
             return
 
-        # ── Reset: wipe bad data before re-import ────────────────────────────
         if args.reset:
-            print('Resetting minor_players table...')
-            MinorPlayer.query.delete()
-            # Remove affiliates added by the bad import (no location = not from Wikipedia)
-            bad_affs = Affiliate.query.filter(
-                Affiliate.location.is_(None),
-                Affiliate.mlb_team_id.isnot(None),
-            ).count()
-            Affiliate.query.filter(
-                Affiliate.location.is_(None),
-                Affiliate.mlb_team_id.isnot(None),
-            ).delete()
-            db.session.commit()
-            print(f'  Cleared minor_players and {bad_affs} non-Wikipedia affiliates.')
+            reset_minors()
 
         # ── Step 2: Player import ────────────────────────────────────────────
         existing = MinorPlayer.query.count()
@@ -143,8 +134,7 @@ def main():
                 print(f'Force mode: existing {existing} records will be updated/extended.')
 
             print(f'\nImporting minor league players ({start}–{end})...')
-            from importers.mlbstats_minor import import_minors as mlb_import
-            ins, upd, skp = mlb_import(
+            ins, upd, skp = import_minors(
                 app, db, Affiliate, MinorPlayer, Player,
                 start_year=start, end_year=end,
             )
