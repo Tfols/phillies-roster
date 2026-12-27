@@ -77,12 +77,14 @@ Do NOT use `maglev.proxy.rlwy.net:44703` — stale/old instance.
 ---
 
 ## Known Gotchas
-1. `postgres://` URLs must be rewritten to `postgresql://` — handled in `app.py` and `import_data.py`
+1. `postgres://` URLs must be rewritten to `postgresql+psycopg2://` — handled in `app.py`; import scripts get it through `from app import app`. Keep SQLAlchemy pinned to 2.0.x (an unpinned build crashed the app at startup)
 2. Minor league API `parentOrgIds` param is silently ignored — filter by `parentOrgId == 143` in Python, not the API query
 3. iOS Safari zooms on inputs with `font-size < 16px` — all inputs must stay at `1rem` minimum
 4. Active players have `year_end = null` — JS filters use `?? 9999` to avoid excluding them
+5. Import scripts must never delete or reset players with a marked `collection_status` — it is typed in by hand and cannot be re-fetched
+6. `SECRET_KEY` must be set in Railway. Without it each gunicorn worker makes its own random key and sign-ins drop at random
 
 ---
 
 ## Export Pattern Reference
-`EXPORT-PATTERN-WRITEUP.md` in the project root documents the jsPDF + LZ-string pattern from minis.tashefamily.com. Use as the reference implementation for the PDF checklist export feature (Phase 7 — see `plan.md`).
+`EXPORT-PATTERN-WRITEUP.md` in the project root documents the jsPDF + LZ-string pattern from minis.tashefamily.com. PDF export is built (`exportChecklistPDF()` in `static/js/app.js`); the LZ-string shareable link is still deferred — see `plan.md`.
